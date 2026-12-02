@@ -1,5 +1,6 @@
 import { SiteHeader } from "@/components/site";
 import { db } from "@/lib/db";
+import { extractionEnabled } from "@/modules/extraction";
 import { Wizard } from "./wizard";
 
 export const metadata = { title: "Preparar contestação" };
@@ -18,7 +19,7 @@ export default async function ContestarPage() {
           <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Contestação — excesso de velocidade</h1>
           <p className="mt-2 text-ink-500">Tenha a notificação consigo. Os seus dados são encriptados e usados apenas para preparar o documento.</p>
         </div>
-        <Wizard priceLabel={priceLabel} />
+        <Wizard priceLabel={priceLabel} autoFill={extractionEnabled()} />
       </main>
     </>
   );

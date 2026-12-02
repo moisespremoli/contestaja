@@ -49,6 +49,14 @@ Sem `SMTP_URL`, os emails são gravados em `storage/outbox/*.eml`.
 Enquanto o cliente aguarda na página do processo, o estado MB WAY é também consultado ativamente.
 Sandbox de cartão: 4012 0010 3714 1112 · CVC 212 · 12/27.
 
+## Leitura automática de documentos
+
+No início do formulário, o cliente pode carregar a notificação (e, opcionalmente, o Cartão de Cidadão e os documentos de quem
+conduzia). A API da Claude (`claude-opus-5-5`) lê os ficheiros e pré-preenche o formulário; o cliente confirma tudo no resumo final.
+- Ativa-se com `ANTHROPIC_API_KEY` (sem chave, a opção não aparece).
+- Os ficheiros são processados em memória (`/api/extract`); só a notificação é anexada ao processo. Exige consentimento expresso.
+- Limites: 10 MB por ficheiro, 25 MB no total, 10 leituras por hora por IP. As fotografias são reduzidas no browser.
+
 ## Cupões e testes reais sem pagamento
 
 - O cliente introduz o código em **"Tem um código promocional?"** na página de pagamento do processo.

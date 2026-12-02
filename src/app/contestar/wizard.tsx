@@ -21,6 +21,9 @@ import {
   titularSchema,
   veiculoSchema,
 } from "@/modules/cases/schema";
+import { toPrefill, type Prefill } from "@/modules/extraction/prefill";
+import type { Extraction } from "@/modules/extraction/schema";
+import { AutoFill } from "./autofill";
 
 const STEPS = ["Qualidade", "Requerente", "Veículo e condutor", "Infração", "Informação adicional", "Confirmação"];
 const MAX_FILE = 10 * 1024 * 1024;
@@ -61,6 +64,26 @@ const empty = {
 };
 type FormState = typeof empty;
 
+/** Junta os valores lidos dos documentos, sem nunca apagar o que o cliente já escreveu. */
+function mergePrefill(f: FormState, p: Prefill): FormState {
+  const fill = <T extends object>(cur: T, add: Record<string, string>): T => {
+    const out = { ...cur } as Record<string, unknown>;
+    for (const [k, v] of Object.entries(add)) if (k in out && (out[k] === "" || out[k] === undefined)) out[k] = v;
+    return out as T;
+  };
+  return {
+    ...f,
+    tipo: f.tipo || p.tipo || "",
+    requerente: fill(f.requerente, p.requerente),
+    representante: fill(f.representante, p.representante),
+    veiculo: fill(f.veiculo, p.veiculo),
+    titular: fill(f.titular, p.titular),
+    condutor: fill(f.condutor, p.condutor),
+    infracao: fill(f.infracao, p.infracao),
+    defesa: fill(f.defesa, p.defesa),
+  };
+}
+
 function toErrors(prefix: string, err: ZodError): Errors {
   const out: Errors = {};
   for (const i of err.issues) {
@@ -96,7 +119,7 @@ function buildPayload(f: FormState) {
   };
 }
 
-export function Wizard({ priceLabel }: { priceLabel: string }) {
+export function Wizard({ priceLabel, autoFill = false }: { priceLabel: string; autoFill?: boolean }) {
   const router = useRouter();
   const [step, setStep] = useState(0);
   const [f, setF] = useState<FormState>(empty);
@@ -106,6 +129,9 @@ export function Wizard({ priceLabel }: { priceLabel: string }) {
   const [consent, setConsent] = useState({ privacidade: false, termos: false, avisos: false });
   const [submitting, setSubmitting] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
+  // Modo "documentos lidos": salta os passos já completos (tudo é revisto no resumo final).
+  const [autoMode, setAutoMode] = useState(false);
+  const [avisos, setAvisos] = useState<string[]>([]);
 
   const isPC = f.tipo === "COLETIVA";
   const payload = useMemo(() => buildPayload(f), [f]);
@@ -124,30 +150,33 @@ export function Wizard({ priceLabel }: { priceLabel: string }) {
   // Quem não conduzia e é titular recebe a identificação do condutor — as perguntas da defesa não se aplicam.
   const isIdentificacao = needsDriverIdentification({ titular: { e_requerente: f.titular.e_requerente === "sim" }, condutor: f.condutor });
 
-  function validate(s: number): Errors {
+  /** Valida um passo; por omissão o estado atual (ou outro, ex.: logo após ler os documentos). */
+  function validate(s: number, st: FormState = f): Errors {
     const e: Errors = {};
+    const pl = st === f ? payload : buildPayload(st);
+    const pc = st.tipo === "COLETIVA";
     const run = (prefix: string, schema: { safeParse: (v: unknown) => { success: boolean; error?: ZodError } }, value: unknown) => {
       const r = schema.safeParse(value);
       if (!r.success && r.error) Object.assign(e, toErrors(prefix, r.error));
     };
-    if (s === 0 && !f.tipo) e.tipo = "Escolha uma opção para continuar";
+    if (s === 0 && !st.tipo) e.tipo = "Escolha uma opção para continuar";
     if (s === 1) {
-      run("requerente", isPC ? requerenteColetivaSchema : requerenteSingularSchema, payload.requerente);
-      if (isPC) run("representante", representanteSchema, f.representante);
+      run("requerente", pc ? requerenteColetivaSchema : requerenteSingularSchema, pl.requerente);
+      if (pc) run("representante", representanteSchema, st.representante);
     }
     if (s === 2) {
-      run("veiculo", veiculoSchema, f.veiculo);
-      if (!f.titular.e_requerente) e["titular.e_requerente"] = "Indique quem é o titular do veículo";
-      else run("titular", titularSchema, payload.titular);
-      if (!f.condutor.identificacao) e["condutor.identificacao"] = "Indique quem conduzia o veículo";
+      run("veiculo", veiculoSchema, st.veiculo);
+      if (!st.titular.e_requerente) e["titular.e_requerente"] = "Indique quem é o titular do veículo";
+      else run("titular", titularSchema, pl.titular);
+      if (!st.condutor.identificacao) e["condutor.identificacao"] = "Indique quem conduzia o veículo";
       else {
-        run("condutor", condutorSchema, f.condutor);
-        for (const [k, msg] of missingDriverFields({ titular: { e_requerente: f.titular.e_requerente === "sim" }, condutor: payload.condutor, representante: payload.representante })) {
+        run("condutor", condutorSchema, st.condutor);
+        for (const [k, msg] of missingDriverFields({ titular: { e_requerente: st.titular.e_requerente === "sim" }, condutor: pl.condutor, representante: pl.representante })) {
           e[`condutor.${k}`] ??= msg;
         }
       }
     }
-    if (s === 3) run("infracao", infracaoSchema, f.infracao);
+    if (s === 3) run("infracao", infracaoSchema, st.infracao);
     if (s === 4) {
       const all = [notificacao, ...documentos].filter(Boolean) as File[];
       if (all.some((x) => x.size > MAX_FILE)) e.files = "Cada ficheiro pode ter no máximo 10 MB.";
@@ -158,18 +187,61 @@ export function Wizard({ priceLabel }: { priceLabel: string }) {
     return e;
   }
 
+  /** Em modo automático, o próximo passo a mostrar: com erros, ou que exige decisão do cliente. */
+  function nextStepFrom(from: number, st: FormState = f) {
+    const identificacao = needsDriverIdentification({ titular: { e_requerente: st.titular.e_requerente === "sim" }, condutor: st.condutor });
+    for (let s = from + 1; s < STEPS.length - 1; s++) {
+      if (s === 2) return s; // quem conduzia tem de ser sempre confirmado pelo cliente
+      if (s === 4 && !identificacao) return s; // circunstâncias da defesa
+      if (Object.keys(validate(s, st)).length > 0) return s;
+    }
+    return STEPS.length - 1;
+  }
+
+  function goTo(s: number) {
+    setStep(s);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
   function next() {
     const e = validate(step);
     setErrors(e);
     if (Object.keys(e).length > 0) return;
-    setStep((s) => Math.min(s + 1, STEPS.length - 1));
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    goTo(autoMode ? nextStepFrom(step) : Math.min(step + 1, STEPS.length - 1));
+  }
+
+  function applyExtraction(data: Extraction, files: File[]) {
+    const merged = mergePrefill(f, toPrefill(data));
+    setF(merged);
+    setAvisos(data.avisos ?? []);
+    const usable = files.filter((x) => ACCEPT.includes(x.type) && x.size <= MAX_FILE);
+    if (usable[0]) setNotificacao(usable[0]);
+    if (usable.length > 1) setDocumentos((d) => [...usable.slice(1), ...d].slice(0, 5));
+    setAutoMode(true);
+    setErrors({});
+    // Avança para o primeiro passo que precisa do cliente (se não se soube o tipo de requerente, fica no início).
+    if (merged.tipo) goTo(nextStepFrom(0, merged));
   }
 
   function back() {
     setErrors({});
     setStep((s) => Math.max(0, s - 1));
   }
+
+  const autoBanner = autoMode && step >= 1 && step <= 4 && (
+    <div className="mb-6 space-y-2 rounded-xl bg-brand-50 p-3 text-sm text-ink-700">
+      <p>
+        Preenchemos estes dados a partir dos documentos. <b>Confirme se estão corretos</b> e complete o que faltar.
+      </p>
+      {avisos.length > 0 && (
+        <ul className="list-disc pl-5 text-amber-800">
+          {avisos.map((a) => (
+            <li key={a}>{a}</li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
 
   async function submit() {
     const e = validate(5);
@@ -223,8 +295,16 @@ export function Wizard({ priceLabel }: { priceLabel: string }) {
       </div>
 
       <div className="card p-5 sm:p-8">
+        {autoBanner}
         {step === 0 && (
           <section className="space-y-6">
+            {autoFill && !autoMode && <AutoFill onResult={applyExtraction} />}
+            {autoFill && !autoMode && <p className="text-center text-sm text-ink-400">ou preencha manualmente</p>}
+            {autoMode && !f.tipo && (
+              <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-800">
+                Lemos os documentos, mas não conseguimos confirmar se a notificação é dirigida a uma pessoa ou a uma empresa. Escolha abaixo.
+              </p>
+            )}
             <div>
               <h2 className="text-xl font-semibold">Em que qualidade pretende apresentar a contestação?</h2>
               <p className="mt-1 text-sm text-ink-500">Esta escolha determina os dados pedidos e a minuta utilizada.</p>
@@ -568,7 +648,7 @@ export function Wizard({ priceLabel }: { priceLabel: string }) {
         {step === 5 && (
           <section className="space-y-6">
             <h2 className="text-xl font-semibold">Confirme os seus dados</h2>
-            <Summary f={f} files={[notificacao, ...documentos].filter(Boolean).length} />
+            <Summary f={f} files={[notificacao, ...documentos].filter(Boolean).length} onEdit={goTo} />
             <div className="space-y-3 rounded-2xl bg-ink-50 p-4 text-sm">
               <Check checked={consent.avisos} onChange={(v) => setConsent((c) => ({ ...c, avisos: v }))} error={err("consent.avisos")}>
                 Compreendo que o serviço prepara um documento personalizado; que devo verificar os dados antes de assinar; que a
@@ -633,29 +713,40 @@ function Check({ checked, onChange, error, children }: { checked: boolean; onCha
   );
 }
 
-function Summary({ f, files }: { f: FormState; files: number }) {
+function Summary({ f, files, onEdit }: { f: FormState; files: number; onEdit: (step: number) => void }) {
   const isPC = f.tipo === "COLETIVA";
-  const rows: [string, string][] = [
-    ["Qualidade", isPC ? "Pessoa coletiva" : "Pessoa singular"],
-    [isPC ? "Empresa" : "Nome", isPC ? `${f.requerente.denominacao} (NIPC ${f.requerente.nipc})` : `${f.requerente.nome} (NIF ${f.requerente.nif})`],
-    ...(isPC ? ([["Representante", `${f.representante.nome}, ${f.representante.cargo}`]] as [string, string][]) : []),
-    ["Morada", `${f.requerente.morada}, ${f.requerente.codigo_postal} ${f.requerente.localidade}`],
-    ["Contactos", `${f.requerente.email} · ${f.requerente.telefone}`],
-    ["Veículo", `${f.veiculo.matricula}${f.veiculo.marca_modelo ? ` · ${f.veiculo.marca_modelo}` : ""}`],
-    ["Titular", f.titular.e_requerente === "sim" ? "O requerente" : f.titular.nome],
-    ["Condutor", f.condutor.identificacao === "OUTRA_PESSOA" ? f.condutor.nome : f.condutor.identificacao === "REPRESENTANTE" ? f.representante.nome : CONDUTOR_OPCOES[f.condutor.identificacao as keyof typeof CONDUTOR_OPCOES] ?? ""],
-    ["Auto n.º / NP", [f.infracao.numero_auto, f.infracao.np && `NP ${f.infracao.np}`].filter(Boolean).join(" · ")],
-    ["Data e local", `${f.infracao.data}${f.infracao.hora ? ` ${f.infracao.hora}` : ""} · ${f.infracao.local}`],
-    ["Velocidades", `máx. ${f.infracao.velocidade_maxima} · considerada ${f.infracao.velocidade_considerada} km/h`],
-    ["Notificação recebida em", f.infracao.data_rececao],
-    ["Ficheiros", `${files}`],
+  const condutor =
+    f.condutor.identificacao === "OUTRA_PESSOA"
+      ? f.condutor.nome
+      : f.condutor.identificacao === "REPRESENTANTE"
+        ? f.representante.nome
+        : (CONDUTOR_OPCOES[f.condutor.identificacao as keyof typeof CONDUTOR_OPCOES] ?? "");
+  // [rótulo, valor, passo onde se edita]
+  const rows: [string, string, number][] = [
+    ["Qualidade", isPC ? "Pessoa coletiva" : "Pessoa singular", 0],
+    [isPC ? "Empresa" : "Nome", isPC ? `${f.requerente.denominacao} (NIPC ${f.requerente.nipc})` : `${f.requerente.nome} (NIF ${f.requerente.nif})`, 1],
+    ...(isPC ? ([["Representante", `${f.representante.nome}, ${f.representante.cargo}`, 1]] as [string, string, number][]) : []),
+    ["Morada", `${f.requerente.morada}, ${f.requerente.codigo_postal} ${f.requerente.localidade}`, 1],
+    ["Contactos", `${f.requerente.email} · ${f.requerente.telefone}`, 1],
+    ["Veículo", `${f.veiculo.matricula}${f.veiculo.marca_modelo ? ` · ${f.veiculo.marca_modelo}` : ""}`, 2],
+    ["Titular", f.titular.e_requerente === "sim" ? "O requerente" : f.titular.nome, 2],
+    ["Condutor", condutor, 2],
+    ["Auto n.º / NP", [f.infracao.numero_auto, f.infracao.np && `NP ${f.infracao.np}`].filter(Boolean).join(" · "), 3],
+    ["Entidade", f.infracao.entidade_designacao || (ENTIDADES_AUTUANTES[f.infracao.entidade_autuante as keyof typeof ENTIDADES_AUTUANTES] ?? ""), 3],
+    ["Data e local", `${f.infracao.data}${f.infracao.hora ? ` ${f.infracao.hora}` : ""} · ${f.infracao.local}`, 3],
+    ["Velocidades", `máx. ${f.infracao.velocidade_maxima} · considerada ${f.infracao.velocidade_considerada} km/h`, 3],
+    ["Notificação recebida em", f.infracao.data_rececao, 3],
+    ["Ficheiros", `${files}`, 4],
   ];
   return (
     <dl className="divide-y divide-ink-100 rounded-2xl border border-ink-100 text-sm">
-      {rows.map(([k, v]) => (
-        <div key={k} className="grid grid-cols-[140px_1fr] gap-3 px-4 py-2.5 sm:grid-cols-[200px_1fr]">
+      {rows.map(([k, v, step]) => (
+        <div key={k} className="grid grid-cols-[100px_1fr_auto] gap-3 px-4 py-2.5 sm:grid-cols-[190px_1fr_auto]">
           <dt className="text-ink-500">{k}</dt>
           <dd className="break-words text-ink-900">{v}</dd>
+          <button type="button" onClick={() => onEdit(step)} className="self-start text-xs text-ink-500 underline">
+            Editar
+          </button>
         </div>
       ))}
     </dl>

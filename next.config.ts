@@ -9,7 +9,9 @@ const securityHeaders = [
 
 const nextConfig: NextConfig = {
   // Upload de minutas DOCX pelo painel admin.
-  experimental: { serverActions: { bodySizeLimit: "15mb" } },
+  // proxyClientMaxBodySize: o proxy.ts guarda o corpo do pedido em memória e, acima do limite (10 MB por omissão),
+  // corta-o em silêncio — os uploads de processos e da leitura automática podem chegar aos 25 MB.
+  experimental: { serverActions: { bodySizeLimit: "15mb" }, proxyClientMaxBodySize: "30mb" },
   serverExternalPackages: ["docxtemplater", "pizzip", "@prisma/adapter-pg", "pg"],
   turbopack: {
     rules: {

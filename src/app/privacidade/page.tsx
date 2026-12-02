@@ -15,6 +15,14 @@ export default function Privacidade() {
       </ul>
       <h2>Finalidade e fundamento</h2>
       <p>Os dados são tratados exclusivamente para a execução do contrato de prestação do serviço (preparação do documento), cumprimento de obrigações legais (faturação) e segurança da plataforma.</p>
+      <h2>Leitura automática de documentos</h2>
+      <p>
+        Se optar por carregar a notificação e documentos de identificação para preencher o formulário automaticamente, esses ficheiros
+        são enviados de forma segura para a Anthropic, PBC (Estados Unidos), que atua como subcontratante apenas para extrair os dados
+        do formulário. Esta leitura só acontece com a sua autorização expressa no momento do envio. As fotografias dos documentos de
+        identificação não ficam guardadas na plataforma; a notificação é anexada ao processo. Pode sempre preencher o formulário
+        manualmente, sem usar esta opção.
+      </p>
       <h2>Segurança</h2>
       <p>Os dados do processo são encriptados, os documentos são guardados em armazenamento privado e o acesso é feito através de links pessoais e temporários. Todos os acessos administrativos são registados.</p>
       <h2>Conservação</h2>
