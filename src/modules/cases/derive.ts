@@ -49,7 +49,8 @@ export function buildContext(d: CaseData, opts: DeriveOptions = {}) {
         : d.condutor.nome;
   const titularNome = d.titular.e_requerente ? nomeRequerente : d.titular.nome;
   const today = opts.today ?? new Date().toISOString().slice(0, 10);
-  const excesso = d.infracao.velocidade_considerada - d.infracao.velocidade_maxima;
+  const { velocidade_considerada: vc, velocidade_maxima: vm } = d.infracao;
+  const excesso = vc != null && vm != null ? vc - vm : undefined;
   const entidade =
     d.infracao.entidade_designacao ||
     (d.infracao.entidade_autuante === "OUTRA"

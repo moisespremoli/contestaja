@@ -56,3 +56,27 @@ describe("identificação do condutor", () => {
     expect(buildContext(sem).infracao.entidade_autuante_extenso).toBe("Polícia Municipal");
   });
 });
+
+describe("dados da notificação conforme o documento", () => {
+  it("identificação do condutor: não exige velocidades nem local, exige a morada de resposta", () => {
+    const d = ps();
+    const base = { ...d, infracao: { ...d.infracao, local: "", velocidade_maxima: "", velocidade_considerada: "", velocidade_registada: "" } };
+    expect(caseDataSchema.safeParse(base).success).toBe(true);
+    const r = caseDataSchema.safeParse({ ...base, infracao: { ...base.infracao, entidade_morada: "" } });
+    expect(r.success).toBe(false);
+    expect(r.error!.issues.map((i) => i.path.join("."))).toContain("infracao.entidade_morada");
+  });
+
+  it("defesa: exige local e velocidades", () => {
+    const d = ps();
+    const r = caseDataSchema.safeParse({
+      ...d,
+      condutor: { identificacao: "REQUERENTE" },
+      infracao: { ...d.infracao, local: "", velocidade_maxima: "", velocidade_considerada: "" },
+    });
+    expect(r.success).toBe(false);
+    expect(r.error!.issues.map((i) => i.path.join("."))).toEqual(
+      expect.arrayContaining(["infracao.local", "infracao.velocidade_maxima", "infracao.velocidade_considerada"]),
+    );
+  });
+});

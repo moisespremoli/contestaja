@@ -46,6 +46,12 @@ export const coletivaInput: CaseDataInput = {
     telefone: "221234567",
   },
   representante: { nome: "João Representante", nif: "123456789", cargo: "Gerente" },
+  infracao: {
+    ...singularInput.infracao,
+    entidade_morada: "Rua Cardeal Saraiva",
+    entidade_codigo_postal: "1070-045",
+    entidade_localidade: "Lisboa",
+  },
   condutor: {
     identificacao: "OUTRA_PESSOA",
     nome: "Carlos Condutor",

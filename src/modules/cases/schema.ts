@@ -149,12 +149,13 @@ export const infracaoSchema = z
     numero_auto: opt,
     data: isoDate("Indique a data da infração"),
     hora: timeOpt,
-    local: req("Indique o local da infração"),
+    /** Local e velocidades: exigidos para a defesa; a identificação do condutor não os usa (ver missingInfractionFields). */
+    local: opt,
     tipo_via: z.enum(keys(TIPOS_VIA)).default("NAO_SEI"),
     meio_detecao: z.enum(keys(MEIOS_DETECAO)).default("NAO_SEI"),
-    velocidade_maxima: z.coerce.number().int().min(10, "Velocidade inválida").max(150),
+    velocidade_maxima: z.coerce.number().int().min(10, "Velocidade inválida").max(150).optional().or(z.literal("").transform(() => undefined)),
     velocidade_registada: speedOpt,
-    velocidade_considerada: z.coerce.number().int().min(1, "Velocidade inválida").max(400),
+    velocidade_considerada: z.coerce.number().int().min(1, "Velocidade inválida").max(400).optional().or(z.literal("").transform(() => undefined)),
     entidade_autuante: z.enum(keys(ENTIDADES_AUTUANTES), { error: "Selecione a entidade autuante" }),
     entidade_autuante_outra: opt,
     /** Designação completa como consta da notificação (ex.: "Polícia Municipal de Lisboa"). */
@@ -172,7 +173,7 @@ export const infracaoSchema = z
       .transform((v) => v || undefined),
     entidade_localidade: opt,
   })
-  .refine((i) => i.velocidade_considerada > i.velocidade_maxima, {
+  .refine((i) => i.velocidade_considerada == null || i.velocidade_maxima == null || i.velocidade_considerada > i.velocidade_maxima, {
     message: "A velocidade considerada deve ser superior à máxima permitida",
     path: ["velocidade_considerada"],
   })
@@ -244,6 +245,7 @@ export const caseDataSchema = z
       ctx.addIssue({ code: "custom", message: "Opção inválida para pessoa singular", path: ["condutor", "identificacao"] });
     }
     for (const [path, message] of missingDriverFields(d)) ctx.addIssue({ code: "custom", message, path: ["condutor", path] });
+    for (const [path, message] of missingInfractionFields(d)) ctx.addIssue({ code: "custom", message, path: ["infracao", path] });
   });
 
 /**
@@ -252,6 +254,31 @@ export const caseDataSchema = z
  */
 export function needsDriverIdentification(d: { titular: { e_requerente: boolean }; condutor: { identificacao: string } }) {
   return d.titular.e_requerente && (d.condutor.identificacao === "OUTRA_PESSOA" || d.condutor.identificacao === "REPRESENTANTE");
+}
+
+/**
+ * Dados da notificação exigidos conforme o documento a preparar:
+ * - identificação do condutor: a morada para onde enviar a resposta (consta do documento);
+ * - defesa: local e velocidades da infração.
+ */
+export function missingInfractionFields(d: {
+  titular: { e_requerente: boolean };
+  condutor: { identificacao: string };
+  infracao: { local?: string; velocidade_maxima?: number | string; velocidade_considerada?: number | string; entidade_morada?: string; entidade_codigo_postal?: string; entidade_localidade?: string };
+}): [string, string][] {
+  const i = d.infracao;
+  const empty = (v: unknown) => v === undefined || v === null || v === "";
+  const out: [string, string][] = [];
+  if (needsDriverIdentification(d)) {
+    if (empty(i.entidade_morada)) out.push(["entidade_morada", "Indique a morada para onde enviar a resposta"]);
+    if (empty(i.entidade_codigo_postal)) out.push(["entidade_codigo_postal", "Indique o código postal da entidade"]);
+    if (empty(i.entidade_localidade)) out.push(["entidade_localidade", "Indique a localidade da entidade"]);
+  } else {
+    if (empty(i.local)) out.push(["local", "Indique o local da infração"]);
+    if (empty(i.velocidade_maxima)) out.push(["velocidade_maxima", "Indique a velocidade máxima permitida"]);
+    if (empty(i.velocidade_considerada)) out.push(["velocidade_considerada", "Indique a velocidade considerada"]);
+  }
+  return out;
 }
 
 export function missingDriverFields(d: {
