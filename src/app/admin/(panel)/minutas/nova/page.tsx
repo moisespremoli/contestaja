@@ -1,7 +1,7 @@
 import { PageTitle, Panel } from "@/components/admin-ui";
 import { db } from "@/lib/db";
 import { requireAdmin } from "@/modules/auth/session";
-import { createTemplate } from "../actions";
+import { createTemplate, importTemplatePackage } from "../actions";
 import { TemplateMetaFields } from "../meta-fields";
 
 export default async function NovaMinuta({ searchParams }: PageProps<"/admin/minutas/nova">) {
@@ -12,7 +12,26 @@ export default async function NovaMinuta({ searchParams }: PageProps<"/admin/min
     <>
       <PageTitle title="Carregar nova minuta" />
       {typeof erro === "string" && <p className="mb-4 rounded-xl bg-red-50 p-3 text-sm text-red-700">{erro}</p>}
-      <Panel>
+      <Panel title="Importar minuta preparada (DOCX + configuração)" className="mb-6">
+        <form action={importTemplatePackage} className="space-y-4">
+          <p className="text-sm text-ink-500">
+            Para minutas já convertidas com marcadores: carregue o DOCX e o ficheiro de configuração <code>.json</code> correspondente
+            (metadados, condições de utilização e mapeamento dos marcadores). Se o código já existir, é criada uma nova versão.
+          </p>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div>
+              <label className="label">Ficheiro DOCX</label>
+              <input type="file" name="file" accept=".docx" required className="block text-sm" />
+            </div>
+            <div>
+              <label className="label">Configuração (.json)</label>
+              <input type="file" name="spec" accept=".json,application/json" required className="block text-sm" />
+            </div>
+          </div>
+          <button className="btn btn-primary">Importar minuta</button>
+        </form>
+      </Panel>
+      <Panel title="Ou criar manualmente">
         <form action={createTemplate} className="space-y-6">
           <TemplateMetaFields categories={categories} />
           <div>

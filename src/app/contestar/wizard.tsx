@@ -13,6 +13,8 @@ import {
   condutorSchema,
   consentSchema,
   infracaoSchema,
+  missingDriverFields,
+  needsDriverIdentification,
   representanteSchema,
   requerenteColetivaSchema,
   requerenteSingularSchema,
@@ -39,7 +41,7 @@ const empty = {
   infracao: {
     numero_auto: "", data: "", hora: "", local: "", tipo_via: "NAO_SEI", meio_detecao: "NAO_SEI",
     velocidade_maxima: "", velocidade_registada: "", velocidade_considerada: "",
-    entidade_autuante: "", entidade_autuante_outra: "", data_notificacao: "", data_rececao: "",
+    entidade_autuante: "", entidade_autuante_outra: "", entidade_designacao: "", data_notificacao: "", data_rececao: "",
     np: "", entidade_numero: "", entidade_morada: "", entidade_codigo_postal: "", entidade_localidade: "",
   },
   adicional: { descricao: "", observacoes: "" },
@@ -81,7 +83,13 @@ function buildPayload(f: FormState) {
     representante: f.tipo === "COLETIVA" ? f.representante : undefined,
     veiculo: f.veiculo,
     titular: { e_requerente: f.titular.e_requerente === "sim", nome: f.titular.nome, nif: f.titular.nif },
-    condutor: f.condutor.identificacao === "OUTRA_PESSOA" ? f.condutor : { identificacao: f.condutor.identificacao },
+    condutor:
+      f.condutor.identificacao === "OUTRA_PESSOA"
+        ? f.condutor
+        : f.condutor.identificacao === "REPRESENTANTE"
+          ? // Nome e NIF vêm do representante; aqui só os restantes dados do condutor.
+            { ...f.condutor, nome: "", nif: "" }
+          : { identificacao: f.condutor.identificacao },
     infracao: f.infracao,
     adicional: f.adicional,
     defesa: f.defesa,
@@ -114,7 +122,7 @@ export function Wizard({ priceLabel }: { priceLabel: string }) {
   const err = (k: string) => errors[k];
   const setDefesa = (patch: Partial<FormState["defesa"]>) => setF((p) => ({ ...p, defesa: { ...p.defesa, ...patch } }));
   // Quem não conduzia e é titular recebe a identificação do condutor — as perguntas da defesa não se aplicam.
-  const isIdentificacao = f.titular.e_requerente === "sim" && f.condutor.identificacao === "OUTRA_PESSOA";
+  const isIdentificacao = needsDriverIdentification({ titular: { e_requerente: f.titular.e_requerente === "sim" }, condutor: f.condutor });
 
   function validate(s: number): Errors {
     const e: Errors = {};
@@ -132,7 +140,12 @@ export function Wizard({ priceLabel }: { priceLabel: string }) {
       if (!f.titular.e_requerente) e["titular.e_requerente"] = "Indique quem é o titular do veículo";
       else run("titular", titularSchema, payload.titular);
       if (!f.condutor.identificacao) e["condutor.identificacao"] = "Indique quem conduzia o veículo";
-      else run("condutor", condutorSchema, f.condutor);
+      else {
+        run("condutor", condutorSchema, f.condutor);
+        for (const [k, msg] of missingDriverFields({ titular: { e_requerente: f.titular.e_requerente === "sim" }, condutor: payload.condutor, representante: payload.representante })) {
+          e[`condutor.${k}`] ??= msg;
+        }
+      }
     }
     if (s === 3) run("infracao", infracaoSchema, f.infracao);
     if (s === 4) {
@@ -349,27 +362,42 @@ export function Wizard({ priceLabel }: { priceLabel: string }) {
                   )}
                 />
               </Field>
-              {f.condutor.identificacao === "OUTRA_PESSOA" && (
+              {(f.condutor.identificacao === "OUTRA_PESSOA" || f.condutor.identificacao === "REPRESENTANTE") && (
                 <div className="grid gap-5 sm:grid-cols-2">
-                  <Field label="Nome do condutor" error={err("condutor.nome")}>
-                    <TextInput value={f.condutor.nome} onChange={(v) => set("condutor", "nome", v)} error={!!err("condutor.nome")} />
+                  {isIdentificacao && (
+                    <p className="rounded-xl bg-ink-50 p-3 text-sm text-ink-600 sm:col-span-2">
+                      O documento a preparar é a <b>identificação do condutor</b>. Indique os dados de quem conduzia tal como
+                      constam dos seus documentos — são os mesmos pedidos no formulário da notificação.
+                    </p>
+                  )}
+                  {f.condutor.identificacao === "OUTRA_PESSOA" && (
+                    <>
+                      <Field label="Nome completo do condutor" error={err("condutor.nome")}>
+                        <TextInput value={f.condutor.nome} onChange={(v) => set("condutor", "nome", v)} error={!!err("condutor.nome")} />
+                      </Field>
+                      <Field label="NIF do condutor" optional={!isIdentificacao} error={err("condutor.nif")}>
+                        <TextInput value={f.condutor.nif} onChange={(v) => set("condutor", "nif", v)} mask={masks.digits(9)} inputMode="numeric" error={!!err("condutor.nif")} />
+                      </Field>
+                    </>
+                  )}
+                  {f.condutor.identificacao === "REPRESENTANTE" && (
+                    <p className="text-sm text-ink-500 sm:col-span-2">
+                      Condutor: <b>{f.representante.nome || "o representante legal"}</b> (nome e NIF indicados no passo anterior).
+                    </p>
+                  )}
+                  <Field label="Morada completa do condutor" optional={!isIdentificacao} hint="Rua, n.º, código postal e localidade." className="sm:col-span-2" error={err("condutor.morada")}>
+                    <TextInput value={f.condutor.morada} onChange={(v) => set("condutor", "morada", v)} error={!!err("condutor.morada")} />
                   </Field>
-                  <Field label="NIF do condutor" optional error={err("condutor.nif")}>
-                    <TextInput value={f.condutor.nif} onChange={(v) => set("condutor", "nif", v)} mask={masks.digits(9)} inputMode="numeric" />
-                  </Field>
-                  <Field label="N.º da carta de condução" optional>
-                    <TextInput value={f.condutor.carta_conducao} onChange={(v) => set("condutor", "carta_conducao", v.toUpperCase())} />
-                  </Field>
-                  <Field label="Morada do condutor" optional>
-                    <TextInput value={f.condutor.morada} onChange={(v) => set("condutor", "morada", v)} />
+                  <Field label="N.º da carta de condução" optional={!isIdentificacao} error={err("condutor.carta_conducao")}>
+                    <TextInput value={f.condutor.carta_conducao} onChange={(v) => set("condutor", "carta_conducao", v.toUpperCase())} error={!!err("condutor.carta_conducao")} />
                   </Field>
                   <Field label="Documento de identificação do condutor">
                     <SelectInput value={f.condutor.doc_tipo} onChange={(v) => set("condutor", "doc_tipo", v)} options={DOC_TIPOS} />
                   </Field>
-                  <Field label="N.º do documento do condutor" optional>
-                    <TextInput value={f.condutor.doc_numero} onChange={(v) => set("condutor", "doc_numero", v.toUpperCase())} />
+                  <Field label="N.º do documento do condutor" optional={!isIdentificacao} error={err("condutor.doc_numero")}>
+                    <TextInput value={f.condutor.doc_numero} onChange={(v) => set("condutor", "doc_numero", v.toUpperCase())} error={!!err("condutor.doc_numero")} />
                   </Field>
-                  <Field label="Entidade emissora do documento do condutor" optional>
+                  <Field label="Entidade emissora do documento" optional hint="Ex.: República Portuguesa.">
                     <TextInput value={f.condutor.doc_emitente} onChange={(v) => set("condutor", "doc_emitente", v)} />
                   </Field>
                 </div>
@@ -396,7 +424,7 @@ export function Wizard({ priceLabel }: { priceLabel: string }) {
               <p className="mt-1 text-sm text-ink-500">Copie os dados exatamente como constam na notificação.</p>
             </div>
             <div className="grid gap-5 sm:grid-cols-2">
-              <Field label="N.º do auto de contraordenação" error={err("infracao.numero_auto")}>
+              <Field label="N.º do auto de contraordenação" optional hint="Se na notificação constar N/A, deixe em branco e indique o NP." error={err("infracao.numero_auto")}>
                 <TextInput value={f.infracao.numero_auto} onChange={(v) => set("infracao", "numero_auto", v.toUpperCase())} error={!!err("infracao.numero_auto")} />
               </Field>
               <Field label="Entidade autuante" error={err("infracao.entidade_autuante")}>
@@ -407,10 +435,13 @@ export function Wizard({ priceLabel }: { priceLabel: string }) {
                   <TextInput value={f.infracao.entidade_autuante_outra} onChange={(v) => set("infracao", "entidade_autuante_outra", v)} error={!!err("infracao.entidade_autuante_outra")} />
                 </Field>
               )}
-              <Field label="N.º da entidade autuante" optional hint="Código numérico que consta na notificação.">
+              <Field label="Designação completa da entidade" optional hint="Como consta da notificação, ex.: Polícia Municipal de Lisboa." className="sm:col-span-2">
+                <TextInput value={f.infracao.entidade_designacao} onChange={(v) => set("infracao", "entidade_designacao", v)} />
+              </Field>
+              <Field label="N.º da entidade autuante" optional hint="Código que consta na notificação (ex.: EA 110600100).">
                 <TextInput value={f.infracao.entidade_numero} onChange={(v) => set("infracao", "entidade_numero", v)} />
               </Field>
-              <Field label="NP" optional hint="Se constar na notificação.">
+              <Field label="NP (n.º de processo)" optional hint="Se constar na notificação (ex.: 894709/2026)." error={err("infracao.np")}>
                 <TextInput value={f.infracao.np} onChange={(v) => set("infracao", "np", v.toUpperCase())} />
               </Field>
               <Field label="Morada da entidade autuante" optional hint="Morada para onde deve ser enviada a resposta, conforme a notificação." className="sm:col-span-2">
@@ -612,8 +643,8 @@ function Summary({ f, files }: { f: FormState; files: number }) {
     ["Contactos", `${f.requerente.email} · ${f.requerente.telefone}`],
     ["Veículo", `${f.veiculo.matricula}${f.veiculo.marca_modelo ? ` · ${f.veiculo.marca_modelo}` : ""}`],
     ["Titular", f.titular.e_requerente === "sim" ? "O requerente" : f.titular.nome],
-    ["Condutor", f.condutor.identificacao === "OUTRA_PESSOA" ? f.condutor.nome : CONDUTOR_OPCOES[f.condutor.identificacao as keyof typeof CONDUTOR_OPCOES] ?? ""],
-    ["Auto n.º", f.infracao.numero_auto],
+    ["Condutor", f.condutor.identificacao === "OUTRA_PESSOA" ? f.condutor.nome : f.condutor.identificacao === "REPRESENTANTE" ? f.representante.nome : CONDUTOR_OPCOES[f.condutor.identificacao as keyof typeof CONDUTOR_OPCOES] ?? ""],
+    ["Auto n.º / NP", [f.infracao.numero_auto, f.infracao.np && `NP ${f.infracao.np}`].filter(Boolean).join(" · ")],
     ["Data e local", `${f.infracao.data}${f.infracao.hora ? ` ${f.infracao.hora}` : ""} · ${f.infracao.local}`],
     ["Velocidades", `máx. ${f.infracao.velocidade_maxima} · considerada ${f.infracao.velocidade_considerada} km/h`],
     ["Notificação recebida em", f.infracao.data_rececao],

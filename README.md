@@ -87,6 +87,12 @@ e desativar as minutas de teste no painel.
 - Marcadores: `{{NOME_COMPLETO}}`; parágrafos condicionais aprovados: `{{#CONDICAO}}…{{/CONDICAO}}`.
 - No painel (**Minutas**): carregar DOCX → mapear cada marcador a um campo da plataforma → definir condições
   de utilização → **Testar (PDF)** com dados fictícios → tornar versão corrente → registar validação jurídica → ativar.
+- **Importar minuta preparada** (Minutas → Carregar nova minuta): DOCX + ficheiro de configuração `.json`
+  (metadados, condições e mapeamento — mesmo formato de `npm run template:import`). A minuta fica inativa, com a v1
+  corrente; se o código já existir, é criada uma nova versão (não corrente).
+- As minutas reais e os respetivos `.json` ficam em `minutas-privadas/` (fora do Git — o repositório é público).
+  `minutas-privadas/build_idc.py` gera `IDC-PS-01` e `IDC-PC-01` (identificação do condutor, art. 171.º CE) a partir do DOCX
+  original do cliente, trocando apenas os dados por marcadores.
 - Versões são imutáveis; uma versão já usada em processos não pode ter o mapeamento alterado.
 - As minutas `TESTE-VEL-PS` / `TESTE-VEL-PC` são **apenas de teste** (sem fundamentos jurídicos). Desative-as
   antes de abrir o serviço ao público.

@@ -7,7 +7,7 @@ import { db } from "@/lib/db";
 import { clientIp } from "@/lib/request";
 import { audit } from "@/modules/audit";
 import { requireAdmin } from "@/modules/auth/session";
-import { TemplateError } from "@/modules/docgen/engine";
+import { TemplateError, extractPlaceholders } from "@/modules/docgen/engine";
 import { FORMATS } from "@/modules/fields/catalog";
 import { conditionsSchema } from "@/modules/selection/conditions";
 import { addTemplateVersion, makeVersionCurrent, versionReadiness } from "@/modules/templates/service";
@@ -193,4 +193,114 @@ export async function saveMappings(versionId: string, json: string) {
   await audit({ actorType: "ADMIN", actorId: admin.id, ip: await clientIp(), action: "template.mappings_saved", entityType: "Template", entityId: v.templateId, meta: { version: v.version, count: rows.length } });
   revalidatePath(`/admin/minutas/${v.templateId}`);
   return { ok: true, count: rows.length };
+}
+
+/** Especificação de uma minuta (mesmo formato do comando `npm run template:import`). */
+const packageSchema = z.object({
+  categoryCode: z.string().min(1),
+  code: z.string().trim().regex(/^[A-Z0-9_-]{3,40}$/, "Código inválido na configuração"),
+  internalName: z.string().trim().min(3),
+  applicantType: z.enum(["SINGULAR", "COLETIVA"]),
+  processType: z.string().trim().min(2),
+  competentEntity: z.string().trim().min(2),
+  groundsSummary: z.string().trim().optional(),
+  priority: z.number().int().min(-100).max(100).default(0),
+  requiresReview: z.boolean().default(false),
+  conditions: conditionsSchema,
+  mappings: mappingSchema,
+  notes: z.string().optional(),
+});
+
+/**
+ * Importa uma minuta completa: DOCX + configuração JSON (metadados, condições e mapeamento).
+ * Nova minuta → criada INATIVA com a v1 corrente. Código existente → nova versão, não corrente
+ * (metadados e estado não são alterados). A ativação exige sempre validação jurídica no painel.
+ */
+export async function importTemplatePackage(form: FormData) {
+  const admin = await requireAdmin("ADMIN");
+  const back = "/admin/minutas/nova";
+  let docx;
+  try {
+    docx = await readDocx(form);
+  } catch (e) {
+    go(back, (e as Error).message, false);
+  }
+  if (!docx) go(back, "Carregue o ficheiro DOCX da minuta.", false);
+  const specFile = form.get("spec");
+  if (!(specFile instanceof File) || specFile.size === 0) go(back, "Carregue o ficheiro de configuração (.json).", false);
+  let spec: z.infer<typeof packageSchema>;
+  try {
+    spec = packageSchema.parse(JSON.parse(await specFile.text()));
+  } catch (e) {
+    go(back, e instanceof z.ZodError ? `Configuração inválida: ${e.issues[0].path.join(".")} — ${e.issues[0].message}` : "Configuração inválida (JSON).", false);
+  }
+
+  let placeholders;
+  try {
+    placeholders = extractPlaceholders(docx.data);
+  } catch (e) {
+    go(back, (e as Error).message, false);
+  }
+  const mapped = new Set(spec.mappings.map((m) => m.placeholder));
+  const unmapped = placeholders.filter((p) => !mapped.has(p.name)).map((p) => p.name);
+  const unknown = [...mapped].filter((m) => !placeholders.some((p) => p.name === m));
+  if (unmapped.length || unknown.length) {
+    go(back, `A configuração não corresponde ao DOCX. Sem mapeamento: [${unmapped.join(", ")}] · Inexistentes no DOCX: [${unknown.join(", ")}]`, false);
+  }
+  const typeRule = spec.conditions.all.find((r) => r.field === "requerente.tipo");
+  if (!typeRule || typeRule.op !== "eq" || typeRule.value !== spec.applicantType) {
+    go(back, "As condições têm de incluir requerente.tipo igual ao tipo de requerente da minuta.", false);
+  }
+  const category = await db.infractionCategory.findUnique({ where: { code: spec.categoryCode } });
+  if (!category) go(back, `Categoria inexistente: ${spec.categoryCode}`, false);
+
+  const existing = await db.template.findUnique({ where: { code: spec.code } });
+  if (existing && existing.applicantType !== spec.applicantType) go(back, "Já existe uma minuta com este código para outro tipo de requerente.", false);
+  const template =
+    existing ??
+    (await db.template.create({
+      data: {
+        code: spec.code,
+        internalName: spec.internalName,
+        categoryId: category.id,
+        applicantType: spec.applicantType,
+        processType: spec.processType,
+        competentEntity: spec.competentEntity,
+        groundsSummary: spec.groundsSummary ?? null,
+        priority: spec.priority,
+        requiresReview: spec.requiresReview,
+        conditions: spec.conditions as object,
+        status: "INACTIVE",
+        isTest: false,
+      },
+    }));
+
+  let version;
+  try {
+    version = await addTemplateVersion(template.id, docx, spec.notes ?? null, admin.id);
+  } catch (e) {
+    if (!existing) await db.template.delete({ where: { id: template.id } });
+    go(back, e instanceof Error ? e.message : "DOCX inválido", false);
+  }
+  const rows = spec.mappings.filter((m) => m.sourcePath);
+  await db.$transaction([
+    db.templateFieldMapping.deleteMany({ where: { templateVersionId: version.id } }),
+    db.templateFieldMapping.createMany({ data: rows.map((m) => ({ ...m, defaultValue: m.defaultValue || null, templateVersionId: version.id })) }),
+  ]);
+  if (!existing) await makeVersionCurrent(template.id, version.id, admin.id);
+  await audit({
+    actorType: "ADMIN",
+    actorId: admin.id,
+    ip: await clientIp(),
+    action: "template.package_imported",
+    entityType: "Template",
+    entityId: template.id,
+    meta: { code: spec.code, version: version.version, mappings: rows.length, created: !existing },
+  });
+  go(
+    `/admin/minutas/${template.id}`,
+    existing
+      ? `Versão ${version.version} importada com o mapeamento. Teste-a e torne-a corrente quando estiver validada.`
+      : "Minuta importada (inativa) com mapeamento e condições. Teste o PDF e registe a validação jurídica antes de ativar.",
+  );
 }

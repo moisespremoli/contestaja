@@ -51,9 +51,14 @@ export function buildContext(d: CaseData, opts: DeriveOptions = {}) {
   const today = opts.today ?? new Date().toISOString().slice(0, 10);
   const excesso = d.infracao.velocidade_considerada - d.infracao.velocidade_maxima;
   const entidade =
-    d.infracao.entidade_autuante === "OUTRA"
+    d.infracao.entidade_designacao ||
+    (d.infracao.entidade_autuante === "OUTRA"
       ? (d.infracao.entidade_autuante_outra ?? "")
-      : ENTIDADES_AUTUANTES[d.infracao.entidade_autuante];
+      : ENTIDADES_AUTUANTES[d.infracao.entidade_autuante]);
+  // Quando conduzia o representante legal, NIF e documento vêm dos dados do representante.
+  const condutorRep = d.condutor.identificacao === "REPRESENTANTE" ? d.representante : undefined;
+  const condutorNif = condutorRep ? condutorRep.nif : d.condutor.nif;
+  const condutorDoc = d.condutor.doc_numero || condutorRep?.doc_numero;
 
   return {
     ...d,
@@ -68,6 +73,8 @@ export function buildContext(d: CaseData, opts: DeriveOptions = {}) {
     condutor: {
       ...d.condutor,
       nome_efetivo: condutorNome,
+      nif_efetivo: condutorNif,
+      doc_numero_efetivo: condutorDoc,
       doc_tipo_extenso: d.condutor.doc_tipo ? DOC_TIPOS[d.condutor.doc_tipo] : undefined,
     },
     infracao: {
@@ -95,6 +102,11 @@ export function buildContext(d: CaseData, opts: DeriveOptions = {}) {
       condutor_terceiro: d.condutor.identificacao === "OUTRA_PESSOA",
       condutor_representante: d.condutor.identificacao === "REPRESENTANTE",
       condutor_nao_identificado: d.condutor.identificacao === "NAO_IDENTIFICADO",
+      requerente_tem_doc_emitente: r.tipo === "SINGULAR" && !!r.doc_emitente,
+      condutor_tem_doc_emitente: !!d.condutor.doc_emitente,
+      tem_numero_auto: !!d.infracao.numero_auto,
+      tem_np: !!d.infracao.np,
+      tem_entidade_numero: !!d.infracao.entidade_numero,
       tem_hora: !!d.infracao.hora,
       tem_velocidade_registada: d.infracao.velocidade_registada !== undefined,
       tem_data_notificacao: !!d.infracao.data_notificacao,
