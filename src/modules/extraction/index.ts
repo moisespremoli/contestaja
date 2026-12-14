@@ -10,6 +10,9 @@ export class ExtractionError extends Error {}
 export const extractionEnabled = () => !!process.env.GEMINI_API_KEY;
 
 const MODEL = process.env.GEMINI_MODEL || "gemini-3.8-flash";
+/** Modelo de recurso quando o principal está sobrecarregado (503) ou indisponível. */
+const FALLBACK_MODEL = process.env.GEMINI_FALLBACK_MODEL || "gemini-flash-latest";
+const RETRYABLE = new Set([429, 500, 503, 504]);
 
 const INSTRUCTIONS = `Extrais dados de notificações de contraordenações rodoviárias portuguesas (multas), para pré-preencher um formulário que o cliente vai rever e confirmar.
 Regras:
@@ -23,10 +26,9 @@ Regras:
 /** Lê a notificação com a API Gemini e devolve os dados validados. */
 export async function extractFromNotification(files: ExtractionFile[]): Promise<Extraction> {
   const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY, httpOptions: { timeout: 90_000 } });
-  let text: string | undefined;
-  try {
-    const response = await ai.models.generateContent({
-      model: MODEL,
+  const request = (model: string) =>
+    ai.models.generateContent({
+      model,
       contents: [
         {
           role: "user",
@@ -43,18 +45,32 @@ export async function extractFromNotification(files: ExtractionFile[]): Promise<
         responseJsonSchema: responseJsonSchema(),
       },
     });
-    text = response.text;
-  } catch (err) {
-    if (err instanceof ApiError) {
-      console.error("[extraction] erro da API Gemini", err.status, err.message);
-      if (err.status === 429) throw new ExtractionError("O serviço de leitura está ocupado. Tente novamente dentro de momentos.");
-      // A Google devolve 400 também para chaves inválidas: isso é um problema de configuração, não do ficheiro.
-      const configProblem = /API_KEY|PERMISSION_DENIED|billing/i.test(err.message);
-      if (err.status === 400 && !configProblem) throw new ExtractionError("Não foi possível ler este ficheiro. Experimente uma fotografia mais nítida ou um PDF.");
+
+  let text: string | undefined;
+  // Tentativas: modelo principal, nova tentativa após uma pausa curta, e por fim o modelo de recurso.
+  const attempts = [MODEL, MODEL, FALLBACK_MODEL];
+  for (let i = 0; i < attempts.length; i++) {
+    try {
+      text = (await request(attempts[i])).text;
+      break;
+    } catch (err) {
+      const last = i === attempts.length - 1;
+      if (err instanceof ApiError && RETRYABLE.has(err.status) && !last) {
+        console.warn(`[extraction] ${attempts[i]} indisponível (${err.status}); nova tentativa`);
+        await new Promise((r) => setTimeout(r, 1500));
+        continue;
+      }
+      if (err instanceof ApiError) {
+        console.error("[extraction] erro da API Gemini", err.status, err.message);
+        if (err.status === 429) throw new ExtractionError("O serviço de leitura está ocupado. Tente novamente dentro de momentos.");
+        // A Google devolve 400 também para chaves inválidas: isso é um problema de configuração, não do ficheiro.
+        const configProblem = /API_KEY|PERMISSION_DENIED|billing/i.test(err.message);
+        if (err.status === 400 && !configProblem) throw new ExtractionError("Não foi possível ler este ficheiro. Experimente uma fotografia mais nítida ou um PDF.");
+        throw new ExtractionError("O serviço de leitura não está disponível. Pode preencher o formulário manualmente.");
+      }
+      console.error("[extraction] falha", err);
       throw new ExtractionError("O serviço de leitura não está disponível. Pode preencher o formulário manualmente.");
     }
-    console.error("[extraction] falha", err);
-    throw new ExtractionError("O serviço de leitura não está disponível. Pode preencher o formulário manualmente.");
   }
   let json: unknown;
   try {

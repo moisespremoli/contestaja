@@ -17,7 +17,7 @@ export const NOTIFICACAO_FIELDS = {
   notificado_tipo: { type: "string", description: "COLETIVA se o notificado/arguido é uma empresa (Lda, S.A., Unipessoal…); SINGULAR se é uma pessoa", values: ["SINGULAR", "COLETIVA"] },
   notificado_nome: { type: "string", description: "Nome ou denominação do notificado/arguido" },
   notificado_nif: { type: "string", description: "NIF/NIPC do notificado, só se constar" },
-  notificado_morada: { type: "string", description: "Rua e número da morada do notificado (destinatário da carta), sem código postal" },
+  notificado_morada: { type: "string", description: "Rua e número da morada do notificado (destinatário da carta), sem código postal nem localidade" },
   notificado_codigo_postal: { type: "string", description: "Formato 0000-000" },
   notificado_localidade: { type: "string", description: "Localidade do notificado" },
   entidade_autuante: {
@@ -29,7 +29,7 @@ export const NOTIFICACAO_FIELDS = {
   entidade_numero: { type: "string", description: "Código da entidade autuante (EA), ex.: 110600100" },
   np: { type: "string", description: "N.º de processo (NP), ex.: 894709/2026" },
   numero_auto: { type: "string", description: "N.º do auto; null se constar N/A" },
-  entidade_morada: { type: "string", description: "Morada para onde enviar a resposta (\"Remeter para\"): rua, sem código postal" },
+  entidade_morada: { type: "string", description: "Morada para onde enviar a resposta (\"Remeter para\"): só a rua e o n.º, sem código postal nem localidade" },
   entidade_codigo_postal: { type: "string", description: "Código postal da morada de resposta, 0000-000" },
   entidade_localidade: { type: "string", description: "Localidade da morada de resposta" },
   matricula: { type: "string", description: "Matrícula do veículo, formato AA-00-AA" },
