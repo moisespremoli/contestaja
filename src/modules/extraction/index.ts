@@ -1,75 +1,68 @@
 import "server-only";
-import Anthropic from "@anthropic-ai/sdk";
-import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
-import { extractionSchema, type Extraction } from "./schema";
+import { ApiError, GoogleGenAI } from "@google/genai";
+import { extractionSchema, responseJsonSchema, type Extraction } from "./schema";
 
 export type ExtractionFile = { data: Buffer; type: "application/pdf" | "image/jpeg" | "image/png" | "image/webp" };
-export type ExtractionInput = { notificacao: ExtractionFile[]; requerente: ExtractionFile[]; condutor: ExtractionFile[] };
 
 export class ExtractionError extends Error {}
 
-export const extractionEnabled = () => !!process.env.ANTHROPIC_API_KEY;
+/** A leitura automática só fica disponível com a chave da API Gemini (conta paga). */
+export const extractionEnabled = () => !!process.env.GEMINI_API_KEY;
 
-const MODEL = "claude-opus-5-5";
+const MODEL = process.env.GEMINI_MODEL || "gemini-3.8-flash";
 
-const SYSTEM = `Extrais dados de notificações de contraordenações rodoviárias portuguesas e de documentos de identificação portugueses, para pré-preencher um formulário que o cliente vai confirmar.
+const INSTRUCTIONS = `Extrais dados de notificações de contraordenações rodoviárias portuguesas (multas), para pré-preencher um formulário que o cliente vai rever e confirmar.
 Regras:
-- Copia os valores exatamente como constam dos documentos. Nunca inventes nem deduzas: se um valor não existir, estiver ilegível ou constar "N/A", devolve null.
+- Copia os valores exatamente como constam do documento. Nunca inventes nem deduzas: se um valor não existir, estiver ilegível ou constar "N/A", devolve null.
 - Datas no formato AAAA-MM-DD; horas HH:MM; códigos postais 0000-000; matrículas AA-00-AA.
 - "Velocidade relevante" (após dedução do erro máximo admissível) corresponde a velocidade_considerada.
-- No Cartão de Cidadão, o NIF consta no verso ("N.º de Identificação Fiscal"); o n.º do documento é o "N.º do documento"/"Document No." completo.
-- A morada do notificado é a do destinatário da carta; a da entidade é a indicada para envio da resposta.
-- Em avisos, indica apenas problemas úteis ao cliente (ex.: "A fotografia do verso do cartão está desfocada"). Lista vazia se não houver.`;
+- No canto superior direito costumam constar o NP (n.º de processo) e o EA (n.º da entidade autuante).
+- A morada do notificado é a do destinatário da carta; a da entidade é a indicada em "Remeter para".
+- Em avisos, indica apenas problemas úteis ao cliente (ex.: "A segunda página está ilegível"). Lista vazia se não houver.`;
 
-function blocks(files: ExtractionFile[]): Anthropic.Beta.BetaContentBlockParam[] {
-  return files.map((f) =>
-    f.type === "application/pdf"
-      ? { type: "document", source: { type: "base64", media_type: "application/pdf", data: f.data.toString("base64") } }
-      : { type: "image", source: { type: "base64", media_type: f.type, data: f.data.toString("base64") } },
-  );
-}
-
-/** Lê os documentos com a API da Claude. Os ficheiros não são guardados pela plataforma. */
-export async function extractFromDocuments(input: ExtractionInput): Promise<Extraction> {
-  const client = new Anthropic();
-  const content: Anthropic.Beta.BetaContentBlockParam[] = [
-    { type: "text", text: "NOTIFICAÇÃO (todas as páginas):" },
-    ...blocks(input.notificacao),
-  ];
-  if (input.requerente.length) {
-    content.push({ type: "text", text: "DOCUMENTO DE IDENTIFICAÇÃO DO REQUERENTE (ou do representante legal da empresa):" }, ...blocks(input.requerente));
-  }
-  if (input.condutor.length) {
-    content.push({ type: "text", text: "DOCUMENTOS DE QUEM CONDUZIA (cartão de cidadão e/ou carta de condução):" }, ...blocks(input.condutor));
-  }
-  content.push({ type: "text", text: "Extrai os dados para o formulário." });
-
-  let response;
+/** Lê a notificação com a API Gemini e devolve os dados validados. */
+export async function extractFromNotification(files: ExtractionFile[]): Promise<Extraction> {
+  const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY, httpOptions: { timeout: 90_000 } });
+  let text: string | undefined;
   try {
-    response = await client.beta.messages.parse({
+    const response = await ai.models.generateContent({
       model: MODEL,
-      max_tokens: 16000,
-      // Em caso de recusa pelos filtros de segurança, a API repete o pedido noutro modelo.
-      betas: ["server-side-fallback-2026-07-01"],
-      fallbacks: "default",
-      output_config: { effort: "low", format: betaZodOutputFormat(extractionSchema) },
-      system: SYSTEM,
-      messages: [{ role: "user", content }],
+      contents: [
+        {
+          role: "user",
+          parts: [
+            ...files.map((f) => ({ inlineData: { mimeType: f.type, data: f.data.toString("base64") } })),
+            { text: "Extrai os dados desta notificação (todas as páginas acima) para o formulário." },
+          ],
+        },
+      ],
+      config: {
+        systemInstruction: INSTRUCTIONS,
+        temperature: 0,
+        responseMimeType: "application/json",
+        responseJsonSchema: responseJsonSchema(),
+      },
     });
+    text = response.text;
   } catch (err) {
-    if (err instanceof Anthropic.RateLimitError) throw new ExtractionError("O serviço de leitura está ocupado. Tente novamente dentro de momentos.");
-    if (err instanceof Anthropic.BadRequestError) {
-      console.error("[extraction] pedido inválido", err.message);
-      throw new ExtractionError("Não foi possível ler estes ficheiros. Experimente fotografias mais nítidas ou um PDF.");
-    }
-    if (err instanceof Anthropic.APIError) {
-      console.error("[extraction] erro da API", err.status, err.message);
+    if (err instanceof ApiError) {
+      console.error("[extraction] erro da API Gemini", err.status, err.message);
+      if (err.status === 429) throw new ExtractionError("O serviço de leitura está ocupado. Tente novamente dentro de momentos.");
+      // A Google devolve 400 também para chaves inválidas: isso é um problema de configuração, não do ficheiro.
+      const configProblem = /API_KEY|PERMISSION_DENIED|billing/i.test(err.message);
+      if (err.status === 400 && !configProblem) throw new ExtractionError("Não foi possível ler este ficheiro. Experimente uma fotografia mais nítida ou um PDF.");
       throw new ExtractionError("O serviço de leitura não está disponível. Pode preencher o formulário manualmente.");
     }
-    throw err;
+    console.error("[extraction] falha", err);
+    throw new ExtractionError("O serviço de leitura não está disponível. Pode preencher o formulário manualmente.");
   }
-  if (response.stop_reason === "refusal" || !response.parsed_output) {
-    throw new ExtractionError("Não foi possível ler os documentos. Pode preencher o formulário manualmente.");
+  let json: unknown;
+  try {
+    json = JSON.parse(text ?? "");
+  } catch {
+    throw new ExtractionError("Não foi possível ler a notificação. Pode preencher o formulário manualmente.");
   }
-  return response.parsed_output;
+  const parsed = extractionSchema.safeParse(json);
+  if (!parsed.success) throw new ExtractionError("Não foi possível ler a notificação. Pode preencher o formulário manualmente.");
+  return parsed.data;
 }

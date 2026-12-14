@@ -49,12 +49,13 @@ Sem `SMTP_URL`, os emails são gravados em `storage/outbox/*.eml`.
 Enquanto o cliente aguarda na página do processo, o estado MB WAY é também consultado ativamente.
 Sandbox de cartão: 4012 0010 3714 1112 · CVC 212 · 12/27.
 
-## Leitura automática de documentos
+## Leitura automática da notificação
 
-No início do formulário, o cliente pode carregar a notificação (e, opcionalmente, o Cartão de Cidadão e os documentos de quem
-conduzia). A API da Claude (`claude-opus-5-5`) lê os ficheiros e pré-preenche o formulário; o cliente confirma tudo no resumo final.
-- Ativa-se com `ANTHROPIC_API_KEY` (sem chave, a opção não aparece).
-- Os ficheiros são processados em memória (`/api/extract`); só a notificação é anexada ao processo. Exige consentimento expresso.
+No início do formulário, o cliente pode carregar a multa (PDF ou fotografias, até 4 páginas). A API Gemini (Google, conta paga)
+lê-a e pré-preenche o formulário. No último passo o cliente vê um aviso e tem de marcar
+"Revi pessoalmente todos os dados" — o servidor recusa o pedido sem essa confirmação e regista-a na auditoria.
+- Ativa-se com `GEMINI_API_KEY` (sem chave, a opção não aparece); modelo em `GEMINI_MODEL` (por omissão `gemini-3.8-flash`).
+- Só a notificação é lida (nunca documentos de identificação); é processada em memória em `/api/extract` e depois anexada ao processo.
 - Limites: 10 MB por ficheiro, 25 MB no total, 10 leituras por hora por IP. As fotografias são reduzidas no browser.
 
 ## Cupões e testes reais sem pagamento

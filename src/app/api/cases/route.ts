@@ -5,6 +5,7 @@ import { consentSchema } from "@/modules/cases/schema";
 import { createCase, type UploadedFile } from "@/modules/cases/service";
 import { caseCreatedEmail, sendMail } from "@/modules/email";
 import { env } from "@/lib/env";
+import { audit } from "@/modules/audit";
 import { sniff } from "@/lib/files";
 
 const MAX_FILE = 10 * 1024 * 1024;
@@ -42,6 +43,11 @@ export async function POST(req: Request) {
 
   const consent = consentSchema.safeParse(JSON.parse(String(form.get("consent") ?? "{}")));
   if (!consent.success) return NextResponse.json({ error: "É necessário aceitar os termos, a privacidade e os avisos." }, { status: 400 });
+  // Dados pré-preenchidos pela leitura automática: o cliente tem de confirmar que os reviu.
+  const autofill = form.get("autofill") === "1";
+  if (autofill && consent.data.revisao !== true) {
+    return NextResponse.json({ error: "Confirme que reviu os dados preenchidos automaticamente." }, { status: 400 });
+  }
 
   const files = await readFiles(form);
   if (typeof files === "string") return NextResponse.json({ error: files }, { status: 400 });
@@ -49,6 +55,9 @@ export async function POST(req: Request) {
   try {
     const data = JSON.parse(String(form.get("data") ?? "{}"));
     const { case: created, token } = await createCase(data, files, { type: "CLIENT", ip });
+    if (autofill) {
+      await audit({ actorType: "CLIENT", ip, action: "case.autofill_reviewed", entityType: "Case", entityId: created.id, meta: { confirmedAt: new Date().toISOString() } });
+    }
     const link = `${env.appUrl}/p/${token}`;
     sendMail({ to: created.email, ...caseCreatedEmail({ reference: created.reference, link }) }).catch((e) =>
       console.error("[email] falha ao enviar confirmação", e),

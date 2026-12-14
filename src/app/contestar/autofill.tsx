@@ -74,8 +74,6 @@ function Slot({
 
 export function AutoFill({ onResult }: { onResult: (data: Extraction, notificacao: File[]) => void }) {
   const [notificacao, setNotificacao] = useState<File[]>([]);
-  const [requerente, setRequerente] = useState<File[]>([]);
-  const [condutor, setCondutor] = useState<File[]>([]);
   const [consent, setConsent] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -88,18 +86,14 @@ export function AutoFill({ onResult }: { onResult: (data: Extraction, notificaca
     try {
       const body = new FormData();
       body.set("consent", "true");
-      const groups = { notificacao, requerente, condutor };
-      const shrunk: Record<string, File[]> = {};
-      for (const [k, list] of Object.entries(groups)) {
-        shrunk[k] = await Promise.all(list.map(shrink));
-        shrunk[k].forEach((f) => body.append(k, f));
-      }
+      const files = await Promise.all(notificacao.map(shrink));
+      files.forEach((f) => body.append("notificacao", f));
       const res = await fetch("/api/extract", { method: "POST", body });
       const json = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(json.error ?? "Não foi possível ler os documentos.");
-      onResult(json.data as Extraction, shrunk.notificacao);
+      if (!res.ok) throw new Error(json.error ?? "Não foi possível ler a notificação.");
+      onResult(json.data as Extraction, files);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Não foi possível ler os documentos.");
+      setError(e instanceof Error ? e.message : "Não foi possível ler a notificação.");
     } finally {
       setBusy(false);
     }
@@ -108,37 +102,22 @@ export function AutoFill({ onResult }: { onResult: (data: Extraction, notificaca
   return (
     <div className="space-y-4 rounded-2xl border-2 border-brand-500/40 bg-brand-50/40 p-5">
       <div>
-        <h3 className="text-lg font-semibold">Mais rápido: carregue a notificação</h3>
+        <h3 className="text-lg font-semibold">Mais rápido: carregue a multa</h3>
         <p className="mt-1 text-sm text-ink-600">
-          Lemos os documentos e preenchemos o formulário por si. No fim só confirma os dados e completa o que faltar.
+          Lemos a notificação e preenchemos o formulário por si. Depois só revê os dados e completa o que faltar.
         </p>
       </div>
       <Slot title="Notificação" hint="Todas as páginas, em PDF ou fotografia legível." files={notificacao} onChange={setNotificacao} max={4} required />
-      <Slot
-        title="O seu Cartão de Cidadão"
-        hint="Frente e verso. Se a notificação é para uma empresa, o do representante legal."
-        files={requerente}
-        onChange={setRequerente}
-        max={2}
-      />
-      <Slot
-        title="Documentos de quem conduzia"
-        hint="Se era outra pessoa: Cartão de Cidadão (frente e verso) e carta de condução."
-        files={condutor}
-        onChange={setCondutor}
-        max={4}
-      />
       <label className="flex items-start gap-3 text-sm text-ink-700">
         <input type="checkbox" className="mt-1" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
         <span>
-          Autorizo que estes documentos sejam lidos automaticamente por um serviço de inteligência artificial (Anthropic), apenas para
-          preencher o formulário. As fotografias dos documentos de identificação não ficam guardadas. Ver a{" "}
-          <a href="/privacidade" target="_blank" className="underline">política de privacidade</a>.
+          Autorizo que a notificação seja lida automaticamente por um serviço de inteligência artificial (Google Gemini), apenas para
+          preencher o formulário. Ver a <a href="/privacidade" target="_blank" className="underline">política de privacidade</a>.
         </span>
       </label>
       {error && <p className="rounded-xl bg-red-50 p-3 text-sm text-red-700">{error}</p>}
       <button type="button" onClick={read} disabled={busy} className="btn btn-accent w-full sm:w-auto">
-        {busy ? "A ler os documentos… (até 1 minuto)" : "Ler documentos e preencher"}
+        {busy ? "A ler a notificação… (até 1 minuto)" : "Ler a multa e preencher"}
       </button>
     </div>
   );

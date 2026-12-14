@@ -127,7 +127,7 @@ export function Wizard({ priceLabel, autoFill = false }: { priceLabel: string; a
   const [errors, setErrors] = useState<Errors>({});
   const [notificacao, setNotificacao] = useState<File | null>(null);
   const [documentos, setDocumentos] = useState<File[]>([]);
-  const [consent, setConsent] = useState({ privacidade: false, termos: false, avisos: false });
+  const [consent, setConsent] = useState({ privacidade: false, termos: false, avisos: false, revisao: false });
   const [submitting, setSubmitting] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
   // Modo "documentos lidos": salta os passos já completos (tudo é revisto no resumo final).
@@ -184,7 +184,10 @@ export function Wizard({ priceLabel, autoFill = false }: { priceLabel: string; a
       if (all.some((x) => !ACCEPT.includes(x.type))) e.files = "Apenas PDF, JPG ou PNG.";
       if (documentos.length > 5) e.files = "Máximo de 5 documentos complementares.";
     }
-    if (s === 3) run("consent", consentSchema, consent);
+    if (s === 3) {
+      run("consent", consentSchema, { ...consent, revisao: consent.revisao || undefined });
+      if (autoMode && !consent.revisao) e["consent.revisao"] = "Confirme que reviu os dados preenchidos automaticamente";
+    }
     return e;
   }
 
@@ -230,7 +233,7 @@ export function Wizard({ priceLabel, autoFill = false }: { priceLabel: string; a
   const autoBanner = autoMode && step <= 2 && (
     <div className="mb-6 space-y-2 rounded-xl bg-brand-50 p-3 text-sm text-ink-700">
       <p>
-        Preenchemos estes dados a partir dos documentos. <b>Confirme se estão corretos</b> e complete o que faltar.
+        Preenchemos estes dados a partir da notificação. <b>Confirme se estão corretos</b> e complete o que faltar.
       </p>
       {avisos.length > 0 && (
         <ul className="list-disc pl-5 text-amber-800">
@@ -243,14 +246,15 @@ export function Wizard({ priceLabel, autoFill = false }: { priceLabel: string; a
   );
 
   async function submit() {
-    const e = validate(5);
+    const e = validate(STEPS.length - 1);
     setErrors(e);
     if (Object.keys(e).length) return;
     setSubmitting(true);
     setServerError(null);
     const body = new FormData();
     body.set("data", JSON.stringify(payload));
-    body.set("consent", JSON.stringify(consent));
+    body.set("consent", JSON.stringify({ ...consent, revisao: consent.revisao || undefined }));
+    if (autoMode) body.set("autofill", "1");
     if (notificacao) body.append("notificacao", notificacao);
     documentos.forEach((d) => body.append("documentos", d));
     try {
@@ -301,7 +305,7 @@ export function Wizard({ priceLabel, autoFill = false }: { priceLabel: string; a
             {autoFill && !autoMode && <p className="text-center text-sm text-ink-400">ou preencha manualmente</p>}
             {autoMode && !f.tipo && (
               <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-800">
-                Lemos os documentos, mas não conseguimos confirmar se a notificação é dirigida a uma pessoa ou a uma empresa. Escolha abaixo.
+                Lemos a notificação, mas não conseguimos confirmar se é dirigida a uma pessoa ou a uma empresa. Escolha abaixo.
               </p>
             )}
             <div className="space-y-3">
@@ -659,6 +663,17 @@ export function Wizard({ priceLabel, autoFill = false }: { priceLabel: string; a
           <section className="space-y-6">
             <h2 className="text-xl font-semibold">Confirme os seus dados</h2>
             <Summary f={f} files={[notificacao, ...documentos].filter(Boolean).length} onEdit={goTo} />
+            {autoMode && (
+              <div className="space-y-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
+                <p>
+                  <b>Atenção:</b> parte destes dados foi preenchida automaticamente a partir da notificação. A leitura automática pode
+                  conter erros. Reveja cada linha acima com a notificação à frente — o documento é gerado exatamente com estes dados.
+                </p>
+                <Check checked={consent.revisao} onChange={(v) => setConsent((c) => ({ ...c, revisao: v }))} error={err("consent.revisao")}>
+                  <b>Revi pessoalmente todos os dados</b> e confirmo que correspondem à notificação e aos documentos de identificação.
+                </Check>
+              </div>
+            )}
             <div className="space-y-3 rounded-2xl bg-ink-50 p-4 text-sm">
               <Check checked={consent.avisos} onChange={(v) => setConsent((c) => ({ ...c, avisos: v }))} error={err("consent.avisos")}>
                 Compreendo que o serviço prepara um documento personalizado; que devo verificar os dados antes de assinar; que a

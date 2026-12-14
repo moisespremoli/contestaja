@@ -304,4 +304,6 @@ export const consentSchema = z.object({
   privacidade: z.literal(true, { error: "É necessário aceitar a política de privacidade" }),
   termos: z.literal(true, { error: "É necessário aceitar os termos do serviço" }),
   avisos: z.literal(true, { error: "É necessário confirmar que leu os avisos" }),
+  /** Obrigatório quando o formulário foi preenchido a partir da leitura automática da notificação. */
+  revisao: z.literal(true).optional(),
 });

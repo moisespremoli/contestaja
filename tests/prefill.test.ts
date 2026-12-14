@@ -1,69 +1,76 @@
 import { describe, expect, it } from "vitest";
-import { sameName, toPrefill } from "@/modules/extraction/prefill";
-import type { Extraction } from "@/modules/extraction/schema";
+import { toPrefill } from "@/modules/extraction/prefill";
+import { extractionSchema, responseJsonSchema, type Extraction } from "@/modules/extraction/schema";
 
-const vazia: Extraction["notificacao"] = {
-  tipo_notificacao: null, tipo_infracao: null, notificado_tipo: null, notificado_nome: null, notificado_nif: null,
-  notificado_morada: null, notificado_codigo_postal: null, notificado_localidade: null, entidade_autuante: null,
-  entidade_designacao: null, entidade_numero: null, np: null, numero_auto: null, entidade_morada: null,
-  entidade_codigo_postal: null, entidade_localidade: null, matricula: null, marca_modelo: null, data_infracao: null,
-  hora_infracao: null, local_infracao: null, velocidade_maxima: null, velocidade_registada: null, velocidade_considerada: null,
-  tipo_via: null, meio_detecao: null, data_notificacao: null, normas_infringidas: null, equipamento: null, data_ultima_verificacao: null,
-};
+const lida = (notificacao: Record<string, unknown>, avisos: string[] = []): Extraction =>
+  extractionSchema.parse({ notificacao, avisos });
 
-const empresa: Extraction = {
-  notificacao: {
-    ...vazia,
-    tipo_notificacao: "IDENTIFICACAO_CONDUTOR",
-    notificado_tipo: "COLETIVA",
-    notificado_nome: "CATEGORY PROPOSAL UNIPESSOAL LDA",
-    notificado_morada: "Rua Fernando Lopes Graça, 12C",
-    notificado_codigo_postal: "1600-067",
-    notificado_localidade: "Lisboa",
-    entidade_autuante: "POLICIA_MUNICIPAL",
-    entidade_designacao: "Polícia Municipal de Lisboa",
-    entidade_numero: "110600100",
-    np: "894709/2026",
-    numero_auto: "N/A",
-    matricula: "CH-07-SJ",
-    data_infracao: "2026-06-06",
-    hora_infracao: "02:22",
-    velocidade_maxima: 60,
-    velocidade_registada: 116,
-    velocidade_considerada: 110,
-  },
-  documento_requerente: { nome: "Ana Maria Gerente Silva", nif: "123 456 789", doc_tipo: "CC", doc_numero: "12345678 9 ZZ1", doc_validade: null, doc_emitente: null },
-  condutor: { nome: "ANA SILVA", nif: null, doc_tipo: "CC", doc_numero: null, doc_emitente: null, morada: null, carta_conducao: "L-1234567 8" },
-  avisos: [],
-};
+const empresa = lida({
+  tipo_notificacao: "IDENTIFICACAO_CONDUTOR",
+  notificado_tipo: "COLETIVA",
+  notificado_nome: "CATEGORY PROPOSAL UNIPESSOAL LDA",
+  notificado_morada: "Rua Fernando Lopes Graça, 12C",
+  notificado_codigo_postal: "1600-067",
+  notificado_localidade: "Lisboa",
+  entidade_autuante: "POLICIA_MUNICIPAL",
+  entidade_designacao: "Polícia Municipal de Lisboa",
+  entidade_numero: "110600100",
+  np: "894709/2026",
+  numero_auto: "N/A",
+  entidade_morada: "R. Cardeal Saraiva",
+  entidade_codigo_postal: "1070-045",
+  entidade_localidade: "Lisboa",
+  matricula: "CH-07-SJ",
+  data_infracao: "2026-06-06",
+  hora_infracao: "02:22",
+  velocidade_maxima: 60,
+  velocidade_registada: 116,
+  velocidade_considerada: 110,
+});
 
-describe("pré-preenchimento a partir dos documentos", () => {
-  it("compara nomes ignorando acentos, maiúsculas e nomes do meio", () => {
-    expect(sameName("Ana Maria Gerente Silva", "ANA SILVA")).toBe(true);
-    expect(sameName("José Conceição", "jose conceicao")).toBe(true);
-    expect(sameName("Ana Silva", "Rui Silva")).toBe(false);
-    expect(sameName(null, "Ana")).toBe(false);
+describe("leitura automática da notificação", () => {
+  it("é tolerante a respostas inesperadas do modelo", () => {
+    const x = lida({ entidade_autuante: "POLÍCIA", velocidade_maxima: "60", tipo_via: 3, np: "  " });
+    expect(x.notificacao.entidade_autuante).toBeNull(); // valor fora da lista
+    expect(x.notificacao.velocidade_maxima).toBe(60); // número em texto
+    expect(x.notificacao.tipo_via).toBeNull();
+    expect(x.notificacao.np).toBeNull(); // vazio
+    expect(x.notificacao.matricula).toBeNull(); // em falta
+    expect(extractionSchema.parse({ notificacao: {} }).avisos).toEqual([]);
   });
 
-  it("empresa notificada para identificar o condutor (gerente a conduzir)", () => {
+  it("pede ao modelo todos os campos, aceitando null", () => {
+    const schema = responseJsonSchema() as { properties: { notificacao: { properties: Record<string, { type: string[] }>; required: string[] } } };
+    const props = schema.properties.notificacao.properties;
+    expect(Object.keys(props)).toContain("np");
+    expect(props.np.type).toEqual(["string", "null"]);
+    expect(schema.properties.notificacao.required).toHaveLength(Object.keys(props).length);
+  });
+
+  it("preenche os dados de uma empresa notificada para identificar o condutor", () => {
     const p = toPrefill(empresa);
     expect(p.tipo).toBe("COLETIVA");
-    expect(p.requerente.denominacao).toBe("CATEGORY PROPOSAL UNIPESSOAL LDA");
-    expect(p.representante).toMatchObject({ nome: "Ana Maria Gerente Silva", nif: "123456789" });
+    expect(p.requerente).toMatchObject({ denominacao: "CATEGORY PROPOSAL UNIPESSOAL LDA", codigo_postal: "1600-067", localidade: "Lisboa" });
     expect(p.titular.e_requerente).toBe("sim");
-    expect(p.condutor.identificacao).toBe("REPRESENTANTE");
-    expect(p.condutor.carta_conducao).toBe("L-1234567 8");
-    expect(p.infracao).toMatchObject({ np: "894709/2026", entidade_numero: "110600100", velocidade_considerada: "110", hora: "02:22" });
-    expect(p.infracao.numero_auto).toBeUndefined(); // "N/A" não é um número de auto
+    expect(p.veiculo.matricula).toBe("CH-07-SJ");
+    expect(p.infracao).toMatchObject({
+      np: "894709/2026",
+      entidade_numero: "110600100",
+      entidade_morada: "R. Cardeal Saraiva",
+      velocidade_considerada: "110",
+      hora: "02:22",
+    });
+    expect(p.infracao.numero_auto).toBeUndefined(); // "N/A" não é um n.º de auto
+    expect(p.condutor).toEqual({}); // quem conduzia é sempre indicado pelo cliente
   });
 
-  it("condutor diferente → outra pessoa, com nome e NIF", () => {
-    const p = toPrefill({ ...empresa, condutor: { ...empresa.condutor!, nome: "Rui Costa", nif: "232323232" } });
-    expect(p.condutor).toMatchObject({ identificacao: "OUTRA_PESSOA", nome: "Rui Costa", nif: "232323232" });
+  it("pessoa singular: nome e NIF do notificado", () => {
+    const p = toPrefill(lida({ notificado_tipo: "SINGULAR", notificado_nome: "Maria Silva", notificado_nif: "123 456 789" }));
+    expect(p.requerente).toMatchObject({ nome: "Maria Silva", nif: "123456789" });
   });
 
   it("não preenche o que não foi lido", () => {
-    const p = toPrefill({ notificacao: vazia, documento_requerente: null, condutor: null, avisos: [] });
+    const p = toPrefill(lida({}));
     expect(p.tipo).toBeUndefined();
     for (const g of ["requerente", "representante", "veiculo", "titular", "condutor", "infracao", "defesa"] as const) {
       expect(p[g]).toEqual({});
